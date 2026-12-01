@@ -98,7 +98,10 @@ function renderList() {
 
   document.getElementById("totalUsed").textContent = `${formatBytes(totalBytes)} used`;
   document.getElementById("pctUsed").textContent = `${pct.toFixed(1)}%`;
-  document.getElementById("barFill").style.width = `${pct}%`;
+  const barFill = document.getElementById("barFill");
+  barFill.style.width = `${pct}%`;
+  // Same colors as the toolbar ring: green < 80%, yellow 80-90%, red >= 90%.
+  barFill.style.background = pct >= 90 ? "#fa5252" : pct >= 80 ? "#fcc419" : "#40c057";
 
   const filtered = allEntries.filter(
     ([domain, bytes]) => domain.toLowerCase().includes(query) && bytes >= minBytes
@@ -180,11 +183,24 @@ document.getElementById("resetBtn").addEventListener("click", () => {
   }
 });
 
-document.getElementById("limitInput").addEventListener("change", (e) => {
-  const val = parseFloat(e.target.value);
-  if (val > 0) {
+// Apply the bundle size as soon as the user types it (debounced), not only on
+// blur/Enter: the popup often closes before a "change" event ever fires.
+let limitTimer = null;
+function applyLimit(raw) {
+  const val = parseFloat(raw);
+  if (val > 0 && val !== cachedLimitGB) {
     chrome.runtime.sendMessage({ type: "SET_LIMIT", limitGB: val }, () => loadAndRender());
   }
+}
+const limitInput = document.getElementById("limitInput");
+limitInput.addEventListener("input", (e) => {
+  clearTimeout(limitTimer);
+  const raw = e.target.value;
+  limitTimer = setTimeout(() => applyLimit(raw), 400);
+});
+limitInput.addEventListener("change", (e) => {
+  clearTimeout(limitTimer);
+  applyLimit(e.target.value);
 });
 
 document.getElementById("calibrationInput").addEventListener("change", (e) => {
