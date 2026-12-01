@@ -8,6 +8,7 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 - **One-Click Recharge Reset & Custom Date Ranges:** Reset counters whenever you renew your ISP quota, or filter consumption by **Today**, **Last 7 Days**, **Last 30 Days**, or a **Custom Date Range**.
 - **Domain & Size Filters:** Search specific websites or filter out minor background traffic (`> 1 MB`, `> 10 MB`, `> 100 MB`, `> 1 GB`).
 - **Desktop Quota Alerts:** Triggers native OS notifications at **80%** and **90%** bundle usage.
+- **Video Calls (WebRTC):** Counts Google Meet and other browser-based calls (Zoom/Teams on the web, etc.) by reading each connection's own byte counters, since this traffic never appears in normal web requests.
 - **Calibration Factor:** Counts are estimates, so you can set a multiplier to match your ISP's meter (see below).
 - **100% Local & Zero Telemetry:** All usage logs are stored locally via `chrome.storage.local`—no external servers, analytics, or tracking.
 
@@ -23,10 +24,11 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 
 ## How It Works
 - Listens passively to `chrome.webRequest.onCompleted` headers (`Content-Length`) excluding cached responses (`details.fromCache`).
+- A small content script wraps `RTCPeerConnection` on web pages and reports the growth of its `getStats()` byte counters (sent + received) for calls. This is why the extension injects scripts into pages, even though it never reads page content.
 - Buckets daily byte totals by calendar date (`YYYY-MM-DD`) in `chrome.storage.local` for fast rolling-window and custom date queries.
 
 ## Accuracy & Calibration
-Usage is estimated from response headers, so it will not match your ISP's meter exactly. It does not include uploads, request headers, TLS overhead, WebSocket/WebRTC traffic (e.g. video calls), other browsers, or other devices. Where `Content-Length` is missing, a per-resource-type estimate is used.
+Usage is estimated from response headers, so it will not match your ISP's meter exactly. It does not include uploads, request headers, TLS overhead, WebSocket traffic, other browsers, or other devices. Video calls are counted from WebRTC statistics, which measure media payload only (no packet headers), so they read slightly low. Where `Content-Length` is missing, a per-resource-type estimate is used.
 
 To calibrate: compare the total shown in the popup with your ISP's usage figure, then set **Calibration ×** to `current factor × (ISP figure ÷ popup figure)`. For example, at 1.00, if the popup shows 40 GB and your ISP says 46 GB, enter `1.15`. Raw counts are stored untouched; the factor is only applied when displaying and checking alerts.
 

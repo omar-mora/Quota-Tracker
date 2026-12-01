@@ -351,7 +351,27 @@ chrome.webRequest.onCompleted.addListener(
   ["responseHeaders"]
 );
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Byte counts from WebRTC calls (Meet, etc.), reported by the content scripts.
+  if (msg.type === "WEBRTC_BYTES") {
+    const bytes = Number(msg.bytes);
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > 256 * 1024 * 1024) return;
+
+    ensureStateLoaded().then(() => {
+      const tabId = sender.tab?.id;
+      const domain =
+        (tabId !== undefined && tabDomains.get(tabId)) ||
+        getHostname(sender.tab?.url || sender.url) ||
+        "background-browser";
+
+      const today = getTodayKey();
+      if (!dailyUsage[today]) dailyUsage[today] = {};
+      dailyUsage[today][domain] = (dailyUsage[today][domain] || 0) + Math.round(bytes);
+      scheduleSave();
+    });
+    return;
+  }
+
   if (msg.type === "RESET_QUOTA") {
     ensureStateLoaded().then(() => {
       dailyUsage = {};
