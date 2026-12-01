@@ -13,7 +13,7 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 ## Installation (Brave / Chrome / Edge)
 1. Clone or download this repository:
    ```bash
-   git clone https://github.com/<your-username>/quota-tracker.git
+   git clone https://github.com/omar-mora/Quota-Tracker.git
    ```
 2. Open `brave://extensions` or `chrome://extensions` in your browser.
 3. Enable **Developer mode** in the top-right corner.
