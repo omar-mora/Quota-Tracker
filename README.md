@@ -4,10 +4,11 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 
 ## Features
 - **Per-Website Bandwidth Breakdown:** Ranks domains by data consumed (`B`, `KB`, `MB`, `GB`) and attributes media CDN traffic (e.g., `googlevideo.com`) to the active tab's site.
-- **Live Toolbar Quota Gauge:** Dynamically draws a circular progress ring on the extension icon using `OffscreenCanvas` that fills up and shifts color (Orange → Yellow → Red) as you approach your bundle limit.
+- **Live Toolbar Quota Gauge:** Dynamically draws a circular progress ring on the extension icon using `OffscreenCanvas` that fills up and shifts color (Orange → Yellow at 80% → Red at 90%) as you approach your bundle limit.
 - **One-Click Recharge Reset & Custom Date Ranges:** Reset counters whenever you renew your ISP quota, or filter consumption by **Today**, **Last 7 Days**, **Last 30 Days**, or a **Custom Date Range**.
 - **Domain & Size Filters:** Search specific websites or filter out minor background traffic (`> 1 MB`, `> 10 MB`, `> 100 MB`, `> 1 GB`).
 - **Desktop Quota Alerts:** Triggers native OS notifications at **80%** and **90%** bundle usage.
+- **Calibration Factor:** Counts are estimates, so you can set a multiplier to match your ISP's meter (see below).
 - **100% Local & Zero Telemetry:** All usage logs are stored locally via `chrome.storage.local`—no external servers, analytics, or tracking.
 
 ## Installation (Brave / Chrome / Edge)
@@ -17,12 +18,17 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
    ```
 2. Open `brave://extensions` or `chrome://extensions` in your browser.
 3. Enable **Developer mode** in the top-right corner.
-4. Click **Load unpacked** and select the `quota-tracker` folder.
+4. Click **Load unpacked** and select the cloned `Quota-Tracker` folder.
 5. Pin **Quota Tracker** to your toolbar and set your monthly **Bundle (GB)** limit.
 
 ## How It Works
 - Listens passively to `chrome.webRequest.onCompleted` headers (`Content-Length`) excluding cached responses (`details.fromCache`).
 - Buckets daily byte totals by calendar date (`YYYY-MM-DD`) in `chrome.storage.local` for fast rolling-window and custom date queries.
+
+## Accuracy & Calibration
+Usage is estimated from response headers, so it will not match your ISP's meter exactly. It does not include uploads, request headers, TLS overhead, WebSocket/WebRTC traffic (e.g. video calls), other browsers, or other devices. Where `Content-Length` is missing, a per-resource-type estimate is used.
+
+To calibrate: compare the total shown in the popup with your ISP's usage figure, then set **Calibration ×** to `current factor × (ISP figure ÷ popup figure)`. For example, at 1.00, if the popup shows 40 GB and your ISP says 46 GB, enter `1.15`. Raw counts are stored untouched; the factor is only applied when displaying and checking alerts.
 
 ## License
 MIT
