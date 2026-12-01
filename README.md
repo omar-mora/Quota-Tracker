@@ -4,7 +4,7 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 
 ## Features
 - **Per-Website Bandwidth Breakdown:** Ranks domains by data consumed (`B`, `KB`, `MB`, `GB`) and attributes media CDN traffic (e.g., `googlevideo.com`) to the active tab's site.
-- **Live Toolbar Quota Gauge:** Dynamically draws a circular progress ring on the extension icon using `OffscreenCanvas` that fills up and shifts color (Orange → Yellow at 80% → Red at 90%) as you approach your bundle limit.
+- **Live Toolbar Quota Gauge:** Dynamically draws a circular progress ring on the extension icon using `OffscreenCanvas` that fills up and shifts color (Green → Yellow at 80% → Red at 90%) as you approach your bundle limit.
 - **One-Click Recharge Reset & Custom Date Ranges:** Reset counters whenever you renew your ISP quota, or filter consumption by **Today**, **Last 7 Days**, **Last 30 Days**, or a **Custom Date Range**.
 - **Domain & Size Filters:** Search specific websites or filter out minor background traffic (`> 1 MB`, `> 10 MB`, `> 100 MB`, `> 1 GB`).
 - **Desktop Quota Alerts:** Triggers native OS notifications at **80%** and **90%** bundle usage.
