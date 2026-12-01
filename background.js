@@ -4,7 +4,14 @@ let lastReset = Date.now();
 let quotaLimitGB = 140;
 let notifiedThresholds = { 80: false, 90: false };
 let saveTimeout = null;
+let lastSaveAt = 0;
+let calibration = 1;
 let lastRenderedPct = -1;
+
+// Persist at most once per interval, but write immediately when idle so an
+// MV3 service-worker shutdown loses as little data as possible.
+const SAVE_INTERVAL_MS = 2000;
+const RETENTION_DAYS = 400;
 let stateReadyPromise = null;
 
 // Realistic fallback estimates (in bytes) when Content-Length & byte-range are omitted
@@ -79,6 +86,7 @@ function ensureStateLoaded() {
           "usageData",
           "lastReset",
           "quotaLimitGB",
+          "calibration",
           "notifiedThresholds"
         ]),
         chrome.tabs.query({})
@@ -91,6 +99,7 @@ function ensureStateLoaded() {
       }
       if (res.lastReset) lastReset = res.lastReset;
       if (res.quotaLimitGB) quotaLimitGB = res.quotaLimitGB;
+      if (res.calibration > 0) calibration = res.calibration;
       if (res.notifiedThresholds) notifiedThresholds = res.notifiedThresholds;
 
       for (const t of tabs) {
@@ -112,9 +121,21 @@ function getCycleStats() {
     }
   }
 
+  // Raw counts are estimates; the calibration factor lines them up with the ISP meter.
+  totalBytes *= calibration;
+
   const limitBytes = quotaLimitGB * 1024 ** 3;
   const pct = limitBytes > 0 ? (totalBytes / limitBytes) * 100 : 0;
   return { totalBytes, pct };
+}
+
+function pruneOldDays() {
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - RETENTION_DAYS);
+  const cutoffKey = getTodayKey(cutoff.getTime());
+  for (const dateKey of Object.keys(dailyUsage)) {
+    if (dateKey < cutoffKey) delete dailyUsage[dateKey];
+  }
 }
 
 function checkQuotaAlerts(totalBytes) {
@@ -166,7 +187,7 @@ function updateDynamicIcon(force = false) {
 
   let ringColor = "#ff5500";
   if (pct >= 90) ringColor = "#fa5252";
-  else if (pct >= 75) ringColor = "#fcc419";
+  else if (pct >= 80) ringColor = "#fcc419";
 
   const sizes = [16, 32, 48];
   const imageData = {};
@@ -259,15 +280,47 @@ function estimateBytes(details) {
   return FALLBACK_BYTES_BY_TYPE[details.type] ?? FALLBACK_BYTES_BY_TYPE.other;
 }
 
+async function flushSave() {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+  await ensureStateLoaded();
+  lastSaveAt = Date.now();
+  pruneOldDays();
+  try {
+    await chrome.storage.local.set({ dailyUsage, lastReset, quotaLimitGB });
+  } catch (err) {
+    console.error("Quota Tracker: failed to save usage", err);
+  }
+  updateDynamicIcon(false);
+}
+
+// Leading + trailing throttle: save right away if we have been idle,
+// otherwise make sure a save happens when the interval is up.
 function scheduleSave() {
   if (saveTimeout) return;
-  saveTimeout = setTimeout(async () => {
-    await ensureStateLoaded();
-    await chrome.storage.local.set({ dailyUsage, lastReset, quotaLimitGB });
-    updateDynamicIcon(false);
-    saveTimeout = null;
-  }, 800);
+  const wait = Math.max(0, SAVE_INTERVAL_MS - (Date.now() - lastSaveAt));
+  if (wait === 0) {
+    flushSave();
+    return;
+  }
+  saveTimeout = setTimeout(flushSave, wait);
 }
+
+// Best-effort flush when Chrome is about to stop the service worker.
+chrome.runtime.onSuspend.addListener(() => {
+  flushSave();
+});
+
+// Attribute a navigation to the new site before its sub-resources complete,
+// instead of waiting for tabs.onUpdated (which can arrive late).
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.tabId >= 0) updateTabDomain(details.tabId, details.url);
+  },
+  { urls: ["<all_urls>"], types: ["main_frame"] }
+);
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) updateTabDomain(tabId, changeInfo.url);
@@ -308,6 +361,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       chrome.storage.local.set({ dailyUsage, lastReset, notifiedThresholds }, () => {
         updateDynamicIcon(true);
         sendResponse({ ok: true, lastReset });
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === "SET_CALIBRATION") {
+    ensureStateLoaded().then(() => {
+      const factor = Number(msg.factor);
+      if (factor > 0 && factor <= 10) calibration = factor;
+      const { pct } = getCycleStats();
+      if (pct < 80) notifiedThresholds[80] = false;
+      if (pct < 90) notifiedThresholds[90] = false;
+
+      chrome.storage.local.set({ calibration, notifiedThresholds }, () => {
+        updateDynamicIcon(true);
+        sendResponse({ ok: true, calibration });
       });
     });
     return true;

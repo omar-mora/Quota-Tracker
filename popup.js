@@ -1,6 +1,8 @@
 let cachedDailyUsage = {};
 let cachedLimitGB = 140;
 let cachedLastReset = Date.now();
+let cachedCalibration = 1;
+let datesInitialized = false;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -18,7 +20,7 @@ function getDateKey(dateObj) {
   return `${year}-${month}-${day}`;
 }
 
-function initDateDropdowns(prefix, defaultDateKey) {
+function initDateDropdowns(prefix, defaultDateKey, earliestYear) {
   const [defYear, defMonth, defDay] = defaultDateKey.split("-");
   const daySel = document.getElementById(`${prefix}Day`);
   const monthSel = document.getElementById(`${prefix}Month`);
@@ -38,7 +40,8 @@ function initDateDropdowns(prefix, defaultDateKey) {
 
   yearSel.innerHTML = "";
   const currentYear = new Date().getFullYear();
-  for (let y = currentYear - 1; y <= currentYear + 1; y++) {
+  const firstYear = Math.min(earliestYear || currentYear, currentYear - 1);
+  for (let y = firstYear; y <= currentYear; y++) {
     const val = String(y);
     yearSel.add(new Option(val, val, false, val === defYear));
   }
@@ -72,7 +75,7 @@ function aggregateByPeriod(periodValue) {
     if (startKey && dateKey < startKey) continue;
     if (endKey && dateKey > endKey) continue;
     for (const [domain, bytes] of Object.entries(domains)) {
-      totals[domain] = (totals[domain] || 0) + bytes;
+      totals[domain] = (totals[domain] || 0) + bytes * cachedCalibration;
     }
   }
   return totals;
@@ -117,35 +120,51 @@ function renderList() {
   for (const [domain, bytes] of filtered) {
     const row = document.createElement("div");
     row.className = "row";
-    row.innerHTML = `
-      <span class="domain" title="${domain}">${domain}</span>
-      <span class="size">${formatBytes(bytes)}</span>
-    `;
+
+    const domainEl = document.createElement("span");
+    domainEl.className = "domain";
+    domainEl.title = domain;
+    domainEl.textContent = domain;
+
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "size";
+    sizeEl.textContent = formatBytes(bytes);
+
+    row.append(domainEl, sizeEl);
     list.appendChild(row);
   }
 }
 
 function loadAndRender() {
   const todayKey = getDateKey(new Date());
-  initDateDropdowns("start", todayKey);
-  initDateDropdowns("end", todayKey);
 
-  chrome.storage.local.get(["dailyUsage", "lastReset", "quotaLimitGB"], (res) => {
-    cachedDailyUsage = res.dailyUsage || {};
-    cachedLimitGB = res.quotaLimitGB || 140;
-    cachedLastReset = res.lastReset || Date.now();
+  chrome.storage.local.get(
+    ["dailyUsage", "lastReset", "quotaLimitGB", "calibration"],
+    (res) => {
+      cachedDailyUsage = res.dailyUsage || {};
+      cachedLimitGB = res.quotaLimitGB || 140;
+      cachedLastReset = res.lastReset || Date.now();
+      cachedCalibration = res.calibration > 0 ? res.calibration : 1;
 
-    document.getElementById("limitInput").value = cachedLimitGB;
-    document.getElementById("sinceDate").textContent =
-      "Reset: " + new Date(cachedLastReset).toLocaleDateString();
+      document.getElementById("limitInput").value = cachedLimitGB;
+      document.getElementById("calibrationInput").value = cachedCalibration;
+      document.getElementById("sinceDate").textContent =
+        "Reset: " + new Date(cachedLastReset).toLocaleDateString();
 
-    const recordedDates = Object.keys(cachedDailyUsage).sort();
-    const earliestKey = recordedDates[0] || todayKey;
-    initDateDropdowns("start", earliestKey);
-    initDateDropdowns("end", todayKey);
+      // Only build the date dropdowns once so a reset or limit change
+      // doesn't wipe the custom range the user picked.
+      if (!datesInitialized) {
+        const recordedDates = Object.keys(cachedDailyUsage).sort();
+        const earliestKey = recordedDates[0] || todayKey;
+        const earliestYear = parseInt(earliestKey.slice(0, 4), 10);
+        initDateDropdowns("start", earliestKey, earliestYear);
+        initDateDropdowns("end", todayKey, earliestYear);
+        datesInitialized = true;
+      }
 
-    renderList();
-  });
+      renderList();
+    }
+  );
 }
 
 document.getElementById("periodSelect").addEventListener("change", renderList);
@@ -168,6 +187,15 @@ document.getElementById("limitInput").addEventListener("change", (e) => {
   }
 });
 
+document.getElementById("calibrationInput").addEventListener("change", (e) => {
+  const val = parseFloat(e.target.value);
+  if (val > 0 && val <= 10) {
+    chrome.runtime.sendMessage({ type: "SET_CALIBRATION", factor: val }, () => loadAndRender());
+  } else {
+    e.target.value = cachedCalibration;
+  }
+});
+
 // Auto-refresh UI in real time whenever background.js saves new traffic
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
@@ -180,6 +208,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.quotaLimitGB) {
     cachedLimitGB = changes.quotaLimitGB.newValue || 140;
     document.getElementById("limitInput").value = cachedLimitGB;
+    shouldRender = true;
+  }
+  if (changes.calibration) {
+    cachedCalibration = changes.calibration.newValue > 0 ? changes.calibration.newValue : 1;
+    document.getElementById("calibrationInput").value = cachedCalibration;
     shouldRender = true;
   }
   if (changes.lastReset) {
