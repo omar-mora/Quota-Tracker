@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      width: 350px;
+      margin: 0;
+      padding: 14px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #141519;
+      color: #f1f3f5;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .reset-btn {
+      background: #e03131;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .reset-btn:hover { background: #c92a2a; }
+    .summary {
+      background: #1e2028;
+      padding: 10px;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    .summary-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .bar-bg {
+      height: 8px;
+      background: #2c2e38;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: #ff5500;
+      width: 0%;
+      transition: width 0.2s;
+    }
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: #909296;
+      margin-top: 8px;
+    }
+    .meta input {
+      width: 48px;
+      background: #141519;
+      border: 1px solid #373a40;
+      color: #fff;
+      border-radius: 4px;
+      padding: 2px 4px;
+      font-size: 11px;
+    }
+    .filters {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .filters input,
+    .filters select {
+      background: #1e2028;
+      border: 1px solid #373a40;
+      color: #f1f3f5;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    .filters input[type="text"] {
+      flex: 1;
+    }
+    .filters input:focus,
+    .filters select:focus {
+      border-color: #ff5500;
+    }
+    .date-range {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      background: #1e2028;
+      padding: 8px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+    }
+    .date-range.active {
+      display: flex;
+    }
+    .date-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 11px;
+      color: #909296;
+    }
+    .date-row span {
+      width: 38px;
+    }
+    .date-row select {
+      flex: 1;
+      background: #141519;
+      border: 1px solid #373a40;
+      color: #f1f3f5;
+      border-radius: 4px;
+      padding: 4px;
+      font-size: 11px;
+    }
+    .list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #1e2028;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .domain {
+      font-weight: 500;
+      max-width: 215px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .size {
+      font-weight: 600;
+      color: #ffa94d;
+    }
+    .empty {
+      text-align: center;
+      color: #909296;
+      font-size: 12px;
+      padding: 24px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h2>Quota Tracker</h2>
+    <button id="resetBtn" class="reset-btn">Reset Quota</button>
+  </div>
+
+  <div class="summary">
+    <div class="summary-top">
+      <span id="totalUsed">0 MB used</span>
+      <span id="pctUsed">0%</span>
+    </div>
+    <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+    <div class="meta">
+      <span id="sinceDate">Reset: --</span>
+      <label>Bundle (GB): <input id="limitInput" type="number" min="1" step="1" value="140" /></label>
+    </div>
+  </div>
+
+  <div class="filters">
+    <select id="periodSelect" style="width: 100%;">
+      <option value="reset">Since Last Reset</option>
+      <option value="1">Today</option>
+      <option value="7">Last 7 Days</option>
+      <option value="30">Last 30 Days</option>
+      <option value="custom">Custom Date Range...</option>
+      <option value="all">All Recorded Days</option>
+    </select>
+  </div>
+
+  <div id="customDateRow" class="date-range">
+    <div class="date-row">
+      <span>From:</span>
+      <select id="startDay"></select>
+      <select id="startMonth"></select>
+      <select id="startYear"></select>
+    </div>
+    <div class="date-row">
+      <span>To:</span>
+      <select id="endDay"></select>
+      <select id="endMonth"></select>
+      <select id="endYear"></select>
+    </div>
+  </div>
+
+  <div class="filters">
+    <input id="searchInput" type="text" placeholder="Filter by domain..." />
+    <select id="minSizeSelect">
+      <option value="0">All sizes</option>
+      <option value="1048576">&gt; 1 MB</option>
+      <option value="10485760">&gt; 10 MB</option>
+      <option value="104857600">&gt; 100 MB</option>
+      <option value="1073741824">&gt; 1 GB</option>
+    </select>
+  </div>
+
+  <div id="siteList" class="list"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
