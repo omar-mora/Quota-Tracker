@@ -185,7 +185,7 @@ function updateDynamicIcon(force = false) {
   if (!force && Math.abs(clampedPct - lastRenderedPct) < 0.5) return;
   lastRenderedPct = clampedPct;
 
-  let ringColor = "#ff5500";
+  let ringColor = "#40c057"; // green: under 80%
   if (pct >= 90) ringColor = "#fa5252";
   else if (pct >= 80) ringColor = "#fcc419";
 
