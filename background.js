@@ -176,6 +176,13 @@ function checkQuotaAlerts(totalBytes) {
   }
 }
 
+// Smooth green -> yellow -> orange -> red as usage grows (hue 120 down to 0).
+// Keep in sync with usageColor() in popup.js.
+function usageColor(pct) {
+  const t = Math.min(100, Math.max(0, pct)) / 100;
+  return `hsl(${Math.round(120 * (1 - t))}, 75%, 50%)`;
+}
+
 function updateDynamicIcon(force = false) {
   const { totalBytes, pct } = getCycleStats();
 
@@ -185,9 +192,7 @@ function updateDynamicIcon(force = false) {
   if (!force && Math.abs(clampedPct - lastRenderedPct) < 0.5) return;
   lastRenderedPct = clampedPct;
 
-  let ringColor = "#40c057"; // green: under 80%
-  if (pct >= 90) ringColor = "#fa5252";
-  else if (pct >= 80) ringColor = "#fcc419";
+  const ringColor = usageColor(pct);
 
   const sizes = [16, 32, 48];
   const imageData = {};
