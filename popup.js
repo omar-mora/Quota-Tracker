@@ -6,6 +6,13 @@ let datesInitialized = false;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+// Smooth green -> yellow -> orange -> red as usage grows (hue 120 down to 0).
+// Keep in sync with usageColor() in background.js.
+function usageColor(pct) {
+  const t = Math.min(100, Math.max(0, pct)) / 100;
+  return `hsl(${Math.round(120 * (1 - t))}, 75%, 50%)`;
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -100,8 +107,7 @@ function renderList() {
   document.getElementById("pctUsed").textContent = `${pct.toFixed(1)}%`;
   const barFill = document.getElementById("barFill");
   barFill.style.width = `${pct}%`;
-  // Same colors as the toolbar ring: green < 80%, yellow 80-90%, red >= 90%.
-  barFill.style.background = pct >= 90 ? "#fa5252" : pct >= 80 ? "#fcc419" : "#40c057";
+  barFill.style.background = usageColor(pct);
 
   const filtered = allEntries.filter(
     ([domain, bytes]) => domain.toLowerCase().includes(query) && bytes >= minBytes
