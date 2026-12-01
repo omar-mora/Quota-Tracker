@@ -7,21 +7,31 @@ let saveTimeout = null;
 let lastRenderedPct = -1;
 let stateReadyPromise = null;
 
-// Realistic fallback estimates (in bytes) when Content-Length is omitted
+// Realistic fallback estimates (in bytes) when Content-Length & byte-range are omitted
 const FALLBACK_BYTES_BY_TYPE = {
-  media: 256 * 1024,          // Chunked audio/video segments
-  main_frame: 35 * 1024,      // Streaming HTML documents
-  sub_frame: 25 * 1024,       // Embedded frames
-  image: 24 * 1024,           // Chunked/progressive images
-  script: 18 * 1024,          // Compressed JS bundles
-  font: 18 * 1024,            // Web fonts
-  xmlhttprequest: 12 * 1024,  // Fetch / XHR JSON payloads
-  stylesheet: 10 * 1024,      // CSS payloads
-  websocket: 4 * 1024,        // Handshake/frame estimate
+  media: 256 * 1024,
+  main_frame: 35 * 1024,
+  sub_frame: 25 * 1024,
+  image: 24 * 1024,
+  script: 18 * 1024,
+  font: 18 * 1024,
+  xmlhttprequest: 16 * 1024,
+  stylesheet: 10 * 1024,
+  websocket: 4 * 1024,
   other: 2 * 1024,
   ping: 0,
   csp_report: 0
 };
+
+const STREAMING_CDN_RE = /(googlevideo\.com|nflxvideo\.net|ttvnw\.net|akamaihd\.net|cdninstagram\.com)/i;
+
+// Map known media CDNs to their parent site when tabId is missing (-1)
+const CDN_PARENT_MAP = [
+  { pattern: /(googlevideo\.com|ytimg\.com|ggpht\.com)$/i, parent: "youtube.com" },
+  { pattern: /nflxvideo\.net$/i, parent: "netflix.com" },
+  { pattern: /ttvnw\.net$/i, parent: "twitch.tv" },
+  { pattern: /(fbcdn\.net|cdninstagram\.com)$/i, parent: "facebook.com" }
+];
 
 function getTodayKey(timestamp = Date.now()) {
   const d = new Date(timestamp);
@@ -41,12 +51,25 @@ function getHostname(url) {
   return null;
 }
 
+function resolveDomain(details) {
+  if (details.tabId >= 0 && tabDomains.has(details.tabId)) {
+    return tabDomains.get(details.tabId);
+  }
+  const rawHost = getHostname(details.initiator || details.url);
+  if (rawHost) {
+    for (const { pattern, parent } of CDN_PARENT_MAP) {
+      if (pattern.test(rawHost)) return parent;
+    }
+    return rawHost;
+  }
+  return "background-browser";
+}
+
 function updateTabDomain(tabId, url) {
   const host = getHostname(url);
   if (host) tabDomains.set(tabId, host);
 }
 
-// Hydrates persisted state & open tabs once per service worker lifecycle
 function ensureStateLoaded() {
   if (!stateReadyPromise) {
     stateReadyPromise = (async () => {
@@ -141,9 +164,9 @@ function updateDynamicIcon(force = false) {
   if (!force && Math.abs(clampedPct - lastRenderedPct) < 0.5) return;
   lastRenderedPct = clampedPct;
 
-  let ringColor = "#ff5500"; // Orange (< 75%)
-  if (pct >= 90) ringColor = "#fa5252"; // Red (>= 90%)
-  else if (pct >= 75) ringColor = "#fcc419"; // Yellow (75% - 89%)
+  let ringColor = "#ff5500";
+  if (pct >= 90) ringColor = "#fa5252";
+  else if (pct >= 75) ringColor = "#fcc419";
 
   const sizes = [16, 32, 48];
   const imageData = {};
@@ -153,13 +176,11 @@ function updateDynamicIcon(force = false) {
     const ctx = canvas.getContext("2d");
     const r = size * 0.22;
 
-    // 1. Dark rounded background
     ctx.fillStyle = "#141519";
     ctx.beginPath();
     ctx.roundRect(0, 0, size, size, r);
     ctx.fill();
 
-    // 2. Empty background track ring
     const cx = size / 2;
     const cy = size / 2;
     const radius = size * 0.33;
@@ -171,7 +192,6 @@ function updateDynamicIcon(force = false) {
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 3. Filled quota arc
     if (clampedPct > 0) {
       const startAngle = -Math.PI / 2;
       const endAngle = startAngle + Math.PI * 2 * (clampedPct / 100);
@@ -182,7 +202,6 @@ function updateDynamicIcon(force = false) {
       ctx.stroke();
     }
 
-    // 4. Center dot
     ctx.fillStyle = ringColor;
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1.5, size * 0.1), 0, Math.PI * 2);
@@ -200,14 +219,43 @@ function updateDynamicIcon(force = false) {
 }
 
 function estimateBytes(details) {
+  // 1. Exact Content-Length or Content-Range header
   if (details.responseHeaders) {
     for (const h of details.responseHeaders) {
-      if (h.name.toLowerCase() === "content-length" && h.value) {
+      const name = h.name.toLowerCase();
+      if (name === "content-length" && h.value) {
         const parsed = parseInt(h.value, 10);
         if (!Number.isNaN(parsed) && parsed > 0) return parsed;
       }
+      if (name === "content-range" && h.value) {
+        const match = h.value.match(/bytes\s+(\d+)-(\d+)\//i);
+        if (match) {
+          const len = parseInt(match[2], 10) - parseInt(match[1], 10) + 1;
+          if (len > 0) return len;
+        }
+      }
     }
   }
+
+  // 2. Exact byte-range query parameter (used by YouTube/DASH videoplayback URLs)
+  try {
+    const rangeParam = new URL(details.url).searchParams.get("range");
+    if (rangeParam && rangeParam.includes("-")) {
+      const [startStr, endStr] = rangeParam.split("-");
+      const start = parseInt(startStr, 10);
+      const end = parseInt(endStr, 10);
+      if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
+        return end - start + 1;
+      }
+    }
+  } catch (_) {}
+
+  // 3. Streaming CDN fallback when both headers and range are absent
+  if (STREAMING_CDN_RE.test(details.url)) {
+    return FALLBACK_BYTES_BY_TYPE.media;
+  }
+
+  // 4. Resource-type fallback
   return FALLBACK_BYTES_BY_TYPE[details.type] ?? FALLBACK_BYTES_BY_TYPE.other;
 }
 
@@ -221,7 +269,6 @@ function scheduleSave() {
   }, 800);
 }
 
-// Register all event listeners synchronously at top level
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) updateTabDomain(tabId, changeInfo.url);
   else if (tab?.url) updateTabDomain(tabId, tab.url);
@@ -240,11 +287,7 @@ chrome.webRequest.onCompleted.addListener(
 
     await ensureStateLoaded();
 
-    const domain =
-      tabDomains.get(details.tabId) ||
-      getHostname(details.initiator || details.url) ||
-      "background-browser";
-
+    const domain = resolveDomain(details);
     const today = getTodayKey();
     if (!dailyUsage[today]) dailyUsage[today] = {};
     dailyUsage[today][domain] = (dailyUsage[today][domain] || 0) + bytes;
@@ -291,5 +334,4 @@ chrome.runtime.onStartup.addListener(async () => {
   updateDynamicIcon(true);
 });
 
-// Initialize on worker wake-up
 ensureStateLoaded().then(() => updateDynamicIcon(true));
