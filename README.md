@@ -1,1 +1,28 @@
-# Quota-Tracker
+# Quota Tracker
+
+A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers (Brave, Chrome, Edge) that tracks internet data consumption per website, displays a live-filling quota gauge on your toolbar, and lets you reset usage on your exact ISP recharge cycle.
+
+## Features
+- **Per-Website Bandwidth Breakdown:** Ranks domains by data consumed (`B`, `KB`, `MB`, `GB`) and attributes media CDN traffic (e.g., `googlevideo.com`) to the active tab's site.
+- **Live Toolbar Quota Gauge:** Dynamically draws a circular progress ring on the extension icon using `OffscreenCanvas` that fills up and shifts color (Orange → Yellow → Red) as you approach your bundle limit.
+- **One-Click Recharge Reset & Custom Date Ranges:** Reset counters whenever you renew your ISP quota, or filter consumption by **Today**, **Last 7 Days**, **Last 30 Days**, or a **Custom Date Range**.
+- **Domain & Size Filters:** Search specific websites or filter out minor background traffic (`> 1 MB`, `> 10 MB`, `> 100 MB`, `> 1 GB`).
+- **Desktop Quota Alerts:** Triggers native OS notifications at **80%** and **90%** bundle usage.
+- **100% Local & Zero Telemetry:** All usage logs are stored locally via `chrome.storage.local`—no external servers, analytics, or tracking.
+
+## Installation (Brave / Chrome / Edge)
+1. Clone or download this repository:
+   ```bash
+   git clone https://github.com/<your-username>/quota-tracker.git
+   ```
+2. Open `brave://extensions` or `chrome://extensions` in your browser.
+3. Enable **Developer mode** in the top-right corner.
+4. Click **Load unpacked** and select the `quota-tracker` folder.
+5. Pin **Quota Tracker** to your toolbar and set your monthly **Bundle (GB)** limit.
+
+## How It Works
+- Listens passively to `chrome.webRequest.onCompleted` headers (`Content-Length`) excluding cached responses (`details.fromCache`).
+- Buckets daily byte totals by calendar date (`YYYY-MM-DD`) in `chrome.storage.local` for fast rolling-window and custom date queries.
+
+## License
+MIT
