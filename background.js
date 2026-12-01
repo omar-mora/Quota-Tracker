@@ -218,7 +218,7 @@ function scheduleSave() {
     await chrome.storage.local.set({ dailyUsage, lastReset, quotaLimitGB });
     updateDynamicIcon(false);
     saveTimeout = null;
-  }, 1500);
+  }, 800);
 }
 
 // Register all event listeners synchronously at top level
