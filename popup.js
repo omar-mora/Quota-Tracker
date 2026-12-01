@@ -168,4 +168,28 @@ document.getElementById("limitInput").addEventListener("change", (e) => {
   }
 });
 
+// Auto-refresh UI in real time whenever background.js saves new traffic
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+
+  let shouldRender = false;
+  if (changes.dailyUsage) {
+    cachedDailyUsage = changes.dailyUsage.newValue || {};
+    shouldRender = true;
+  }
+  if (changes.quotaLimitGB) {
+    cachedLimitGB = changes.quotaLimitGB.newValue || 140;
+    document.getElementById("limitInput").value = cachedLimitGB;
+    shouldRender = true;
+  }
+  if (changes.lastReset) {
+    cachedLastReset = changes.lastReset.newValue || Date.now();
+    document.getElementById("sinceDate").textContent =
+      "Reset: " + new Date(cachedLastReset).toLocaleDateString();
+    shouldRender = true;
+  }
+
+  if (shouldRender) renderList();
+});
+
 loadAndRender();
