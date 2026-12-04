@@ -1,4 +1,6 @@
 let cachedDailyUsage = {};
+let cachedDailyEstimated = {};
+let cachedDailyExact = {};
 let cachedLimitGB = 140;
 let cachedLastReset = Date.now();
 let cachedCalibration = 1;
@@ -61,7 +63,9 @@ function getSelectedDateKey(prefix) {
   return `${y}-${m}-${d}`;
 }
 
-function aggregateByPeriod(periodValue) {
+// Sum a date -> domain -> bytes map over the selected period. The calibration
+// factor is applied to byte totals but not when comparing shares (ratios).
+function aggregateByPeriod(periodValue, source = cachedDailyUsage, scale = cachedCalibration) {
   const totals = {};
   const now = new Date();
   let startKey = null;
@@ -78,14 +82,18 @@ function aggregateByPeriod(periodValue) {
     startKey = getDateKey(cutoffDate);
   }
 
-  for (const [dateKey, domains] of Object.entries(cachedDailyUsage)) {
+  for (const [dateKey, domains] of Object.entries(source)) {
     if (startKey && dateKey < startKey) continue;
     if (endKey && dateKey > endKey) continue;
     for (const [domain, bytes] of Object.entries(domains)) {
-      totals[domain] = (totals[domain] || 0) + bytes * cachedCalibration;
+      totals[domain] = (totals[domain] || 0) + bytes * scale;
     }
   }
   return totals;
+}
+
+function sumValues(obj) {
+  return Object.values(obj).reduce((sum, v) => sum + v, 0);
 }
 
 function renderList() {
@@ -108,6 +116,25 @@ function renderList() {
   const barFill = document.getElementById("barFill");
   barFill.style.width = `${pct}%`;
   barFill.style.background = usageColor(pct);
+
+  // How much of the counted traffic was guessed (response reported no size)?
+  // Measured only over traffic recorded since this tracking was added.
+  const estByDomain = aggregateByPeriod(periodValue, cachedDailyEstimated, 1);
+  const exactByDomain = aggregateByPeriod(periodValue, cachedDailyExact, 1);
+  const estTotal = sumValues(estByDomain);
+  const trackedTotal = estTotal + sumValues(exactByDomain);
+  const estLine = document.getElementById("estLine");
+  if (trackedTotal > 0) {
+    const estPct = Math.round((estTotal / trackedTotal) * 100);
+    estLine.textContent = `~${estPct}% of counted traffic is estimated (no size reported)`;
+    estLine.title =
+      "Sites that don't send a Content-Length header are counted with a fixed guess per " +
+      "file type, which can be far from the real size. A high share means the total is " +
+      "less reliable. Measured since this feature was added.";
+  } else {
+    estLine.textContent = "";
+    estLine.title = "";
+  }
 
   const filtered = allEntries.filter(
     ([domain, bytes]) => domain.toLowerCase().includes(query) && bytes >= minBytes
@@ -139,6 +166,15 @@ function renderList() {
     sizeEl.className = "size";
     sizeEl.textContent = formatBytes(bytes);
 
+    // Mark sites whose size is mostly a guess with "~".
+    const siteEst = estByDomain[domain] || 0;
+    const siteTracked = siteEst + (exactByDomain[domain] || 0);
+    if (siteTracked > 0 && siteEst / siteTracked >= 0.5) {
+      sizeEl.classList.add("guess");
+      sizeEl.textContent = `~${formatBytes(bytes)}`;
+      sizeEl.title = `${Math.round((siteEst / siteTracked) * 100)}% of this site's traffic had no reported size, so it is estimated`;
+    }
+
     row.append(domainEl, sizeEl);
     list.appendChild(row);
   }
@@ -148,9 +184,11 @@ function loadAndRender() {
   const todayKey = getDateKey(new Date());
 
   chrome.storage.local.get(
-    ["dailyUsage", "lastReset", "quotaLimitGB", "calibration"],
+    ["dailyUsage", "dailyEstimated", "dailyExact", "lastReset", "quotaLimitGB", "calibration"],
     (res) => {
       cachedDailyUsage = res.dailyUsage || {};
+      cachedDailyEstimated = res.dailyEstimated || {};
+      cachedDailyExact = res.dailyExact || {};
       cachedLimitGB = res.quotaLimitGB || 140;
       cachedLastReset = res.lastReset || Date.now();
       cachedCalibration = res.calibration > 0 ? res.calibration : 1;
@@ -225,6 +263,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   let shouldRender = false;
   if (changes.dailyUsage) {
     cachedDailyUsage = changes.dailyUsage.newValue || {};
+    shouldRender = true;
+  }
+  if (changes.dailyEstimated) {
+    cachedDailyEstimated = changes.dailyEstimated.newValue || {};
+    shouldRender = true;
+  }
+  if (changes.dailyExact) {
+    cachedDailyExact = changes.dailyExact.newValue || {};
     shouldRender = true;
   }
   if (changes.quotaLimitGB) {

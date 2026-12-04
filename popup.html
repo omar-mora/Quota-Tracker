@@ -57,6 +57,13 @@
       width: 0%;
       transition: width 0.2s;
     }
+    .est {
+      font-size: 11px;
+      color: #909296;
+      margin-top: 6px;
+    }
+    .est:empty { display: none; }
+    .size.guess { opacity: 0.8; }
     .meta {
       display: flex;
       justify-content: space-between;
@@ -175,6 +182,7 @@
       <span id="pctUsed">0%</span>
     </div>
     <div class="bar-bg"><div id="barFill" class="bar-fill"></div></div>
+    <div id="estLine" class="est"></div>
     <div class="meta">
       <span id="sinceDate">Reset: --</span>
       <label>Bundle (GB): <input id="limitInput" type="number" min="1" step="1" value="140" /></label>

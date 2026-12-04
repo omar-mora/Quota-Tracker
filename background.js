@@ -1,5 +1,12 @@
 const tabDomains = new Map();
 let dailyUsage = {};
+// Same shape as dailyUsage (date -> domain -> bytes), split by how the size was
+// known: dailyEstimated = guessed because the response reported no size;
+// dailyExact = Content-Length, byte ranges or WebRTC stats. Both only cover
+// traffic counted since this feature was added, so the popup computes the
+// estimated share from these two alone (older days in dailyUsage are untracked).
+let dailyEstimated = {};
+let dailyExact = {};
 let lastReset = Date.now();
 let quotaLimitGB = 140;
 let notifiedThresholds = { 80: false, 90: false };
@@ -83,6 +90,8 @@ function ensureStateLoaded() {
       const [res, tabs] = await Promise.all([
         chrome.storage.local.get([
           "dailyUsage",
+          "dailyEstimated",
+          "dailyExact",
           "usageData",
           "lastReset",
           "quotaLimitGB",
@@ -97,6 +106,8 @@ function ensureStateLoaded() {
       } else if (res.usageData) {
         dailyUsage[getTodayKey()] = res.usageData;
       }
+      if (res.dailyEstimated) dailyEstimated = res.dailyEstimated;
+      if (res.dailyExact) dailyExact = res.dailyExact;
       if (res.lastReset) lastReset = res.lastReset;
       if (res.quotaLimitGB) quotaLimitGB = res.quotaLimitGB;
       if (res.calibration > 0) calibration = res.calibration;
@@ -136,6 +147,18 @@ function pruneOldDays() {
   for (const dateKey of Object.keys(dailyUsage)) {
     if (dateKey < cutoffKey) delete dailyUsage[dateKey];
   }
+  for (const dateKey of Object.keys(dailyEstimated)) {
+    if (dateKey < cutoffKey) delete dailyEstimated[dateKey];
+  }
+  for (const dateKey of Object.keys(dailyExact)) {
+    if (dateKey < cutoffKey) delete dailyExact[dateKey];
+  }
+}
+
+// Add bytes to a date -> domain -> bytes map.
+function addBytes(map, dateKey, domain, bytes) {
+  if (!map[dateKey]) map[dateKey] = {};
+  map[dateKey][domain] = (map[dateKey][domain] || 0) + bytes;
 }
 
 function checkQuotaAlerts(totalBytes) {
@@ -244,6 +267,8 @@ function updateDynamicIcon(force = false) {
   });
 }
 
+// Returns { bytes, exact }. exact is false when the size is a guess because the
+// response carried no Content-Length / Content-Range and the URL had no range.
 function estimateBytes(details) {
   // 1. Exact Content-Length or Content-Range header
   if (details.responseHeaders) {
@@ -251,13 +276,13 @@ function estimateBytes(details) {
       const name = h.name.toLowerCase();
       if (name === "content-length" && h.value) {
         const parsed = parseInt(h.value, 10);
-        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+        if (!Number.isNaN(parsed) && parsed > 0) return { bytes: parsed, exact: true };
       }
       if (name === "content-range" && h.value) {
         const match = h.value.match(/bytes\s+(\d+)-(\d+)\//i);
         if (match) {
           const len = parseInt(match[2], 10) - parseInt(match[1], 10) + 1;
-          if (len > 0) return len;
+          if (len > 0) return { bytes: len, exact: true };
         }
       }
     }
@@ -271,18 +296,21 @@ function estimateBytes(details) {
       const start = parseInt(startStr, 10);
       const end = parseInt(endStr, 10);
       if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
-        return end - start + 1;
+        return { bytes: end - start + 1, exact: true };
       }
     }
   } catch (_) {}
 
   // 3. Streaming CDN fallback when both headers and range are absent
   if (STREAMING_CDN_RE.test(details.url)) {
-    return FALLBACK_BYTES_BY_TYPE.media;
+    return { bytes: FALLBACK_BYTES_BY_TYPE.media, exact: false };
   }
 
   // 4. Resource-type fallback
-  return FALLBACK_BYTES_BY_TYPE[details.type] ?? FALLBACK_BYTES_BY_TYPE.other;
+  return {
+    bytes: FALLBACK_BYTES_BY_TYPE[details.type] ?? FALLBACK_BYTES_BY_TYPE.other,
+    exact: false
+  };
 }
 
 async function flushSave() {
@@ -294,7 +322,13 @@ async function flushSave() {
   lastSaveAt = Date.now();
   pruneOldDays();
   try {
-    await chrome.storage.local.set({ dailyUsage, lastReset, quotaLimitGB });
+    await chrome.storage.local.set({
+      dailyUsage,
+      dailyEstimated,
+      dailyExact,
+      lastReset,
+      quotaLimitGB
+    });
   } catch (err) {
     console.error("Quota Tracker: failed to save usage", err);
   }
@@ -340,15 +374,15 @@ chrome.webRequest.onCompleted.addListener(
   async (details) => {
     if (details.fromCache) return;
 
-    const bytes = estimateBytes(details);
+    const { bytes, exact } = estimateBytes(details);
     if (bytes === 0) return;
 
     await ensureStateLoaded();
 
     const domain = resolveDomain(details);
     const today = getTodayKey();
-    if (!dailyUsage[today]) dailyUsage[today] = {};
-    dailyUsage[today][domain] = (dailyUsage[today][domain] || 0) + bytes;
+    addBytes(dailyUsage, today, domain, bytes);
+    addBytes(exact ? dailyExact : dailyEstimated, today, domain, bytes);
 
     scheduleSave();
   },
@@ -370,8 +404,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         "background-browser";
 
       const today = getTodayKey();
-      if (!dailyUsage[today]) dailyUsage[today] = {};
-      dailyUsage[today][domain] = (dailyUsage[today][domain] || 0) + Math.round(bytes);
+      addBytes(dailyUsage, today, domain, Math.round(bytes));
+      addBytes(dailyExact, today, domain, Math.round(bytes));
       scheduleSave();
     });
     return;
@@ -380,13 +414,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "RESET_QUOTA") {
     ensureStateLoaded().then(() => {
       dailyUsage = {};
+      dailyEstimated = {};
+      dailyExact = {};
       lastReset = Date.now();
       notifiedThresholds = { 80: false, 90: false };
       chrome.storage.local.remove("usageData");
-      chrome.storage.local.set({ dailyUsage, lastReset, notifiedThresholds }, () => {
-        updateDynamicIcon(true);
-        sendResponse({ ok: true, lastReset });
-      });
+      chrome.storage.local.set(
+        { dailyUsage, dailyEstimated, dailyExact, lastReset, notifiedThresholds },
+        () => {
+          updateDynamicIcon(true);
+          sendResponse({ ok: true, lastReset });
+        }
+      );
     });
     return true;
   }
