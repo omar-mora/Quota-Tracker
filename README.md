@@ -30,6 +30,8 @@ A lightweight, privacy-first Manifest V3 browser extension for Chromium browsers
 ## Accuracy & Calibration
 Usage is estimated from response headers, so it will not match your ISP's meter exactly. It does not include uploads, request headers, TLS overhead, WebSocket traffic, other browsers, or other devices. Video calls are counted from WebRTC statistics, which measure media payload only (no packet headers), so they read slightly low. Where `Content-Length` is missing, a per-resource-type estimate is used.
 
+**Estimated share.** Many sites compress responses on the fly and send no `Content-Length`, and the browser doesn't expose the real transfer size to extensions. For those responses a fixed per-file-type guess is used (for example 18 KB per script). Under the progress bar the popup shows what share of the counted traffic was guessed (`~62% of counted traffic is estimated`), and sites that are mostly guessed are marked with `~`. The higher the share, the less the total should be trusted, and the more likely it reads low. The share is measured only over traffic recorded since this feature was added (v1.4.0), and Reset clears it with everything else.
+
 To calibrate: compare the total shown in the popup with your ISP's usage figure, then set **Calibration ×** to `current factor × (ISP figure ÷ popup figure)`. For example, at 1.00, if the popup shows 40 GB and your ISP says 46 GB, enter `1.15`. Raw counts are stored untouched; the factor is only applied when displaying and checking alerts.
 
 ## License
