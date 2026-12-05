@@ -156,9 +156,75 @@ function pruneOldDays() {
 }
 
 // Add bytes to a date -> domain -> bytes map.
+// Negative amounts are allowed (used to correct earlier guesses); totals never go below 0.
 function addBytes(map, dateKey, domain, bytes) {
   if (!map[dateKey]) map[dateKey] = {};
-  map[dateKey][domain] = (map[dateKey][domain] || 0) + bytes;
+  map[dateKey][domain] = Math.max(0, (map[dateKey][domain] || 0) + bytes);
+}
+
+// ---- Media reconciliation -------------------------------------------------
+// Some players (YouTube's current one, for example) fetch video in responses
+// that report no size, so every request is counted as a fixed guess. The page's
+// <video>/<audio> elements keep a count of the bytes they really decoded, which
+// the media-bytes.js content script reports as MEDIA_BYTES. Per tab we keep a
+// running ledger of guessed media bytes, exact media bytes and decoded bytes, and
+// make the guessed part add up to the measured total. Tabs whose media sizes
+// were reported exactly are left alone, so nothing is counted twice.
+const mediaLedgers = new Map(); // tabId -> ledger
+
+function getLedger(tabId) {
+  let ledger = mediaLedgers.get(tabId);
+  if (!ledger) {
+    ledger = {
+      guessed: new Map(), // domain -> guessed media bytes counted so far
+      guessedTotal: 0,
+      exact: 0, // media bytes whose size was reported exactly
+      decoded: 0, // bytes the page's media elements decoded
+      applied: new Map(), // domain -> correction applied so far
+      moved: new Map() // domain -> guessed bytes already re-labelled as measured
+    };
+    mediaLedgers.set(tabId, ledger);
+  }
+  return ledger;
+}
+
+function noteMedia(tabId, domain, bytes, exact) {
+  if (!(tabId >= 0)) return;
+  const ledger = getLedger(tabId);
+  if (exact) {
+    ledger.exact += bytes;
+    return;
+  }
+  ledger.guessed.set(domain, (ledger.guessed.get(domain) || 0) + bytes);
+  ledger.guessedTotal += bytes;
+}
+
+function reconcileMedia(tabId, decodedBytes) {
+  const ledger = getLedger(tabId);
+  ledger.decoded += decodedBytes;
+
+  // Nothing was guessed, or sizes were mostly exact: the counts are already right.
+  if (ledger.guessedTotal <= 0 || ledger.guessedTotal < ledger.exact) return;
+
+  const wanted = Math.max(ledger.decoded - ledger.exact, 0);
+  const today = getTodayKey();
+  for (const [domain, guessed] of ledger.guessed) {
+    const correction = wanted * (guessed / ledger.guessedTotal) - guessed;
+    const delta = Math.round(correction - (ledger.applied.get(domain) || 0));
+    const unmoved = guessed - (ledger.moved.get(domain) || 0);
+    if (delta === 0 && unmoved <= 0) continue;
+
+    addBytes(dailyUsage, today, domain, delta);
+    if (unmoved > 0) {
+      // These bytes are now backed by a measurement, so they are no longer "estimated".
+      addBytes(dailyEstimated, today, domain, -unmoved);
+      addBytes(dailyExact, today, domain, unmoved);
+      ledger.moved.set(domain, guessed);
+    }
+    addBytes(dailyExact, today, domain, delta);
+    ledger.applied.set(domain, (ledger.applied.get(domain) || 0) + delta);
+  }
+  scheduleSave();
 }
 
 function checkQuotaAlerts(totalBytes) {
@@ -267,9 +333,15 @@ function updateDynamicIcon(force = false) {
   });
 }
 
-// Returns { bytes, exact }. exact is false when the size is a guess because the
-// response carried no Content-Length / Content-Range and the URL had no range.
+// Returns { bytes, exact, media }. exact is false when the size is a guess because
+// the response carried no Content-Length / Content-Range and the URL had no range.
+// media marks streaming-media responses (the ones media reconciliation can fix).
 function estimateBytes(details) {
+  const media = details.type === "media" || STREAMING_CDN_RE.test(details.url);
+  return { ...estimateSize(details), media };
+}
+
+function estimateSize(details) {
   // 1. Exact Content-Length or Content-Range header
   if (details.responseHeaders) {
     for (const h of details.responseHeaders) {
@@ -356,7 +428,10 @@ chrome.runtime.onSuspend.addListener(() => {
 // instead of waiting for tabs.onUpdated (which can arrive late).
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    if (details.tabId >= 0) updateTabDomain(details.tabId, details.url);
+    if (details.tabId >= 0) {
+      updateTabDomain(details.tabId, details.url);
+      mediaLedgers.delete(details.tabId); // new page, start a fresh media ledger
+    }
   },
   { urls: ["<all_urls>"], types: ["main_frame"] }
 );
@@ -368,13 +443,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabDomains.delete(tabId);
+  mediaLedgers.delete(tabId);
 });
 
 chrome.webRequest.onCompleted.addListener(
   async (details) => {
     if (details.fromCache) return;
 
-    const { bytes, exact } = estimateBytes(details);
+    const { bytes, exact, media } = estimateBytes(details);
     if (bytes === 0) return;
 
     await ensureStateLoaded();
@@ -383,6 +459,7 @@ chrome.webRequest.onCompleted.addListener(
     const today = getTodayKey();
     addBytes(dailyUsage, today, domain, bytes);
     addBytes(exact ? dailyExact : dailyEstimated, today, domain, bytes);
+    if (media) noteMedia(details.tabId, domain, bytes, exact);
 
     scheduleSave();
   },
@@ -411,11 +488,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
+  // Bytes decoded by the page's own <video>/<audio> elements (see media-bytes.js).
+  if (msg.type === "MEDIA_BYTES") {
+    const bytes = Number(msg.bytes);
+    const tabId = sender.tab?.id;
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > 256 * 1024 * 1024) return;
+    if (!(tabId >= 0)) return;
+
+    ensureStateLoaded().then(() => reconcileMedia(tabId, Math.round(bytes)));
+    return;
+  }
+
   if (msg.type === "RESET_QUOTA") {
     ensureStateLoaded().then(() => {
       dailyUsage = {};
       dailyEstimated = {};
       dailyExact = {};
+      mediaLedgers.clear();
       lastReset = Date.now();
       notifiedThresholds = { 80: false, 90: false };
       chrome.storage.local.remove("usageData");

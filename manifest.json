@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quota Tracker",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Tracks internet quota consumed per website with manual reset on recharge.",
   "icons": {
     "16": "icons/icon16.png",
@@ -26,7 +26,7 @@
     },
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["webrtc-bridge.js"],
+      "js": ["webrtc-bridge.js", "media-bytes.js"],
       "run_at": "document_start",
       "all_frames": true
     }
