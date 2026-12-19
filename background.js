@@ -7,6 +7,14 @@ let dailyUsage = {};
 // estimated share from these two alone (older days in dailyUsage are untracked).
 let dailyEstimated = {};
 let dailyExact = {};
+// Also date -> domain -> bytes, but both are *parts of* dailyUsage, not extra:
+// dailyUploaded = the upload direction (request bodies, request headers, WebRTC
+// and WebSocket bytes sent), so download = total - uploaded.
+// dailyOverhead = estimated HTTP header bytes (not payload), so
+// dailyUsage = dailyExact + dailyEstimated + dailyOverhead for traffic counted
+// since those maps were added.
+let dailyUploaded = {};
+let dailyOverhead = {};
 let lastReset = Date.now();
 let quotaLimitGB = 140;
 let notifiedThresholds = { 80: false, 90: false };
@@ -20,6 +28,13 @@ let lastRenderedPct = -1;
 const SAVE_INTERVAL_MS = 2000;
 const RETENTION_DAYS = 400;
 let stateReadyPromise = null;
+
+// Header bytes on the wire are much smaller than the raw header text because
+// HTTP/2 and HTTP/3 compress headers and reuse them between requests, while
+// HTTP/1.1 sends them in full. The browser does not say which protocol was used,
+// so the raw size is scaled by this rough factor. The popup shows the overhead
+// separately, and the Calibration setting can absorb any error in it.
+const HEADER_WIRE_FACTOR = 0.3;
 
 // Realistic fallback estimates (in bytes) when Content-Length & byte-range are omitted
 const FALLBACK_BYTES_BY_TYPE = {
@@ -92,6 +107,8 @@ function ensureStateLoaded() {
           "dailyUsage",
           "dailyEstimated",
           "dailyExact",
+          "dailyUploaded",
+          "dailyOverhead",
           "usageData",
           "lastReset",
           "quotaLimitGB",
@@ -108,6 +125,8 @@ function ensureStateLoaded() {
       }
       if (res.dailyEstimated) dailyEstimated = res.dailyEstimated;
       if (res.dailyExact) dailyExact = res.dailyExact;
+      if (res.dailyUploaded) dailyUploaded = res.dailyUploaded;
+      if (res.dailyOverhead) dailyOverhead = res.dailyOverhead;
       if (res.lastReset) lastReset = res.lastReset;
       if (res.quotaLimitGB) quotaLimitGB = res.quotaLimitGB;
       if (res.calibration > 0) calibration = res.calibration;
@@ -144,14 +163,10 @@ function pruneOldDays() {
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - RETENTION_DAYS);
   const cutoffKey = getTodayKey(cutoff.getTime());
-  for (const dateKey of Object.keys(dailyUsage)) {
-    if (dateKey < cutoffKey) delete dailyUsage[dateKey];
-  }
-  for (const dateKey of Object.keys(dailyEstimated)) {
-    if (dateKey < cutoffKey) delete dailyEstimated[dateKey];
-  }
-  for (const dateKey of Object.keys(dailyExact)) {
-    if (dateKey < cutoffKey) delete dailyExact[dateKey];
+  for (const map of [dailyUsage, dailyEstimated, dailyExact, dailyUploaded, dailyOverhead]) {
+    for (const dateKey of Object.keys(map)) {
+      if (dateKey < cutoffKey) delete map[dateKey];
+    }
   }
 }
 
@@ -160,6 +175,105 @@ function pruneOldDays() {
 function addBytes(map, dateKey, domain, bytes) {
   if (!map[dateKey]) map[dateKey] = {};
   map[dateKey][domain] = Math.max(0, (map[dateKey][domain] || 0) + bytes);
+}
+
+// ---- Local network traffic and header sizes ---------------------------------
+// Traffic to your own computer or home network (router page, printer, a dev
+// server) never reaches your ISP, so it must not count against the quota.
+function isPrivateHost(host) {
+  host = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host.includes(":")) {
+    // IPv6: loopback, unique-local (fc00::/7) and link-local (fe80::/10)
+    return host === "::1" || /^f[cd]/.test(host) || /^fe[89ab]/.test(host);
+  }
+  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+  // Single-label names such as "router" only resolve on the local network.
+  return !host.includes(".");
+}
+
+function isLocalUrl(url) {
+  try {
+    return isPrivateHost(new URL(url).hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
+// Raw size of a header list as it would be written in HTTP/1.1 ("Name: value\r\n").
+// Only lengths are used; header values are never stored or inspected.
+function headersSize(headers) {
+  let size = 2; // blank line that ends the header block
+  for (const h of headers || []) {
+    size += h.name.length + (h.value ? h.value.length : 0) + 4;
+  }
+  return size;
+}
+
+function requestHeaderOverhead(details) {
+  let line = 16;
+  try {
+    const u = new URL(details.url);
+    line = details.method.length + u.pathname.length + u.search.length + 12;
+  } catch (_) {}
+  return Math.round((line + headersSize(details.requestHeaders)) * HEADER_WIRE_FACTOR);
+}
+
+function responseHeaderOverhead(details) {
+  const line = details.statusLine ? details.statusLine.length + 2 : 17;
+  return Math.round((line + headersSize(details.responseHeaders)) * HEADER_WIRE_FACTOR);
+}
+
+// Upload bodies seen by onBeforeRequest, by requestId. Chrome adds Content-Length
+// to the real request after onSendHeaders reads it, so the header is often absent
+// and the body size from requestBody is the reliable source.
+const pendingBodies = new Map();
+
+function bodyBytesFromRequestBody(rb) {
+  if (!rb) return 0;
+  let n = 0;
+  for (const part of rb.raw || []) if (part.bytes) n += part.bytes.byteLength;
+  if (rb.formData) {
+    for (const [k, vals] of Object.entries(rb.formData)) {
+      for (const v of vals) n += k.length + String(v).length + 2;
+    }
+  }
+  return n;
+}
+
+// Size of an upload body: the Content-Length header when present, else the body
+// recorded by onBeforeRequest (0 if unknown, e.g. streamed uploads or file parts).
+function requestBodyBytes(details) {
+  for (const h of details.requestHeaders || []) {
+    if (h.name.toLowerCase() === "content-length" && h.value) {
+      const n = parseInt(h.value, 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return pendingBodies.get(details.requestId) || 0;
+}
+
+// Domain for a content-script message: the tab's site, else the page's own host.
+function domainForSender(sender) {
+  const tabId = sender.tab?.id;
+  return (
+    (tabId !== undefined && tabDomains.get(tabId)) ||
+    getHostname(sender.tab?.url || sender.url) ||
+    "background-browser"
+  );
 }
 
 // ---- Media reconciliation -------------------------------------------------
@@ -398,6 +512,8 @@ async function flushSave() {
       dailyUsage,
       dailyEstimated,
       dailyExact,
+      dailyUploaded,
+      dailyOverhead,
       lastReset,
       quotaLimitGB
     });
@@ -436,6 +552,18 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ["<all_urls>"], types: ["main_frame"] }
 );
 
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    const n = bodyBytesFromRequestBody(details.requestBody);
+    if (n > 0) {
+      if (pendingBodies.size > 200) pendingBodies.delete(pendingBodies.keys().next().value);
+      pendingBodies.set(details.requestId, n);
+    }
+  },
+  { urls: ["<all_urls>"] },
+  ["requestBody"]
+);
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) updateTabDomain(tabId, changeInfo.url);
   else if (tab?.url) updateTabDomain(tabId, tab.url);
@@ -446,25 +574,67 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   mediaLedgers.delete(tabId);
 });
 
+// Downloads: the response body (exact when the size is reported, otherwise a
+// guess) plus an estimate of the response header bytes.
 chrome.webRequest.onCompleted.addListener(
   async (details) => {
-    if (details.fromCache) return;
+    pendingBodies.delete(details.requestId);
+    if (details.fromCache || isLocalUrl(details.url)) return;
 
     const { bytes, exact, media } = estimateBytes(details);
-    if (bytes === 0) return;
+    const overhead = responseHeaderOverhead(details);
+    if (bytes === 0 && overhead === 0) return;
 
     await ensureStateLoaded();
 
     const domain = resolveDomain(details);
     const today = getTodayKey();
-    addBytes(dailyUsage, today, domain, bytes);
-    addBytes(exact ? dailyExact : dailyEstimated, today, domain, bytes);
-    if (media) noteMedia(details.tabId, domain, bytes, exact);
+    if (bytes > 0) {
+      addBytes(dailyUsage, today, domain, bytes);
+      addBytes(exact ? dailyExact : dailyEstimated, today, domain, bytes);
+      if (media) noteMedia(details.tabId, domain, bytes, exact);
+    }
+    if (overhead > 0) {
+      addBytes(dailyUsage, today, domain, overhead);
+      addBytes(dailyOverhead, today, domain, overhead);
+    }
 
     scheduleSave();
   },
   { urls: ["<all_urls>"] },
-  ["responseHeaders"]
+  ["responseHeaders", "extraHeaders"]
+);
+
+// Uploads: the request body (from Content-Length) plus an estimate of the request
+// header bytes. onSendHeaders only fires for requests that really go to the
+// network, so cached responses and blocked requests are not counted.
+chrome.webRequest.onSendHeaders.addListener(
+  async (details) => {
+    if (isLocalUrl(details.url)) return;
+
+    const body = requestBodyBytes(details);
+    const overhead = requestHeaderOverhead(details);
+    if (body === 0 && overhead === 0) return;
+
+    await ensureStateLoaded();
+
+    const domain = resolveDomain(details);
+    const today = getTodayKey();
+    if (body > 0) {
+      addBytes(dailyUsage, today, domain, body);
+      addBytes(dailyExact, today, domain, body);
+      addBytes(dailyUploaded, today, domain, body);
+    }
+    if (overhead > 0) {
+      addBytes(dailyUsage, today, domain, overhead);
+      addBytes(dailyOverhead, today, domain, overhead);
+      addBytes(dailyUploaded, today, domain, overhead);
+    }
+
+    scheduleSave();
+  },
+  { urls: ["<all_urls>"] },
+  ["requestHeaders", "extraHeaders"]
 );
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -473,16 +643,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const bytes = Number(msg.bytes);
     if (!Number.isFinite(bytes) || bytes <= 0 || bytes > 256 * 1024 * 1024) return;
 
-    ensureStateLoaded().then(() => {
-      const tabId = sender.tab?.id;
-      const domain =
-        (tabId !== undefined && tabDomains.get(tabId)) ||
-        getHostname(sender.tab?.url || sender.url) ||
-        "background-browser";
+    // How much of it was sent (uploaded); the rest was received.
+    const sent = Math.min(Math.max(Number(msg.sent) || 0, 0), bytes);
 
+    ensureStateLoaded().then(() => {
+      const domain = domainForSender(sender);
       const today = getTodayKey();
       addBytes(dailyUsage, today, domain, Math.round(bytes));
       addBytes(dailyExact, today, domain, Math.round(bytes));
+      if (sent > 0) addBytes(dailyUploaded, today, domain, Math.round(sent));
+      scheduleSave();
+    });
+    return;
+  }
+
+  // Bytes sent and received over WebSockets (see websocket-hook.js).
+  if (msg.type === "WS_BYTES") {
+    const sent = Number(msg.sent) || 0;
+    const received = Number(msg.received) || 0;
+    const MAX = 256 * 1024 * 1024;
+    if (sent < 0 || received < 0 || sent > MAX || received > MAX || sent + received <= 0) return;
+
+    ensureStateLoaded().then(() => {
+      const domain = domainForSender(sender);
+      const today = getTodayKey();
+      const total = Math.round(sent + received);
+      addBytes(dailyUsage, today, domain, total);
+      addBytes(dailyExact, today, domain, total);
+      if (sent > 0) addBytes(dailyUploaded, today, domain, Math.round(sent));
       scheduleSave();
     });
     return;
@@ -504,12 +692,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       dailyUsage = {};
       dailyEstimated = {};
       dailyExact = {};
+      dailyUploaded = {};
+      dailyOverhead = {};
       mediaLedgers.clear();
       lastReset = Date.now();
       notifiedThresholds = { 80: false, 90: false };
       chrome.storage.local.remove("usageData");
       chrome.storage.local.set(
-        { dailyUsage, dailyEstimated, dailyExact, lastReset, notifiedThresholds },
+        {
+          dailyUsage,
+          dailyEstimated,
+          dailyExact,
+          dailyUploaded,
+          dailyOverhead,
+          lastReset,
+          notifiedThresholds
+        },
         () => {
           updateDynamicIcon(true);
           sendResponse({ ok: true, lastReset });

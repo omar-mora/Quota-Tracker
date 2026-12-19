@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quota Tracker",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Tracks internet quota consumed per website with manual reset on recharge.",
   "icons": {
     "16": "icons/icon16.png",
@@ -19,7 +19,7 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["webrtc-hook.js"],
+      "js": ["webrtc-hook.js", "websocket-hook.js"],
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
