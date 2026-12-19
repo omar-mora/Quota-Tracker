@@ -1,6 +1,8 @@
 let cachedDailyUsage = {};
 let cachedDailyEstimated = {};
 let cachedDailyExact = {};
+let cachedDailyUploaded = {};
+let cachedDailyOverhead = {};
 let cachedLimitGB = 140;
 let cachedLastReset = Date.now();
 let cachedCalibration = 1;
@@ -136,6 +138,26 @@ function renderList() {
     estLine.title = "";
   }
 
+  // Direction split: uploaded bytes are part of the total, so download = total - upload.
+  // Header overhead is also part of the total, shown separately because it is an estimate.
+  const upByDomain = aggregateByPeriod(periodValue, cachedDailyUploaded);
+  const upTotal = sumValues(upByDomain);
+  const overheadTotal = sumValues(aggregateByPeriod(periodValue, cachedDailyOverhead));
+  const dirLine = document.getElementById("dirLine");
+  if (upTotal > 0 || overheadTotal > 0) {
+    const downTotal = Math.max(0, totalBytes - upTotal);
+    let text = `↓ ${formatBytes(downTotal)} · ↑ ${formatBytes(upTotal)}`;
+    if (overheadTotal > 0) text += ` · incl. ~${formatBytes(overheadTotal)} header overhead`;
+    dirLine.textContent = text;
+    dirLine.title =
+      "Download and upload add up to the total above. Uploads include request bodies, " +
+      "WebSocket messages and call media you send. Header overhead is an estimate of the " +
+      "HTTP header bytes (not content) and is included in both directions.";
+  } else {
+    dirLine.textContent = "";
+    dirLine.title = "";
+  }
+
   const filtered = allEntries.filter(
     ([domain, bytes]) => domain.toLowerCase().includes(query) && bytes >= minBytes
   );
@@ -175,7 +197,21 @@ function renderList() {
       sizeEl.title = `${Math.round((siteEst / siteTracked) * 100)}% of this site's traffic had no reported size, so it is estimated`;
     }
 
-    row.append(domainEl, sizeEl);
+    const right = document.createElement("span");
+    right.className = "right";
+
+    // Show the upload amount when a site sends a noticeable part of its traffic.
+    const siteUp = upByDomain[domain] || 0;
+    if (siteUp >= 1024 * 1024 && siteUp / bytes >= 0.1) {
+      const upEl = document.createElement("span");
+      upEl.className = "up";
+      upEl.textContent = `↑ ${formatBytes(siteUp)}`;
+      upEl.title = "Uploaded to this site (included in the total)";
+      right.append(upEl);
+    }
+
+    right.append(sizeEl);
+    row.append(domainEl, right);
     list.appendChild(row);
   }
 }
@@ -184,8 +220,19 @@ function loadAndRender() {
   const todayKey = getDateKey(new Date());
 
   chrome.storage.local.get(
-    ["dailyUsage", "dailyEstimated", "dailyExact", "lastReset", "quotaLimitGB", "calibration"],
+    [
+      "dailyUsage",
+      "dailyEstimated",
+      "dailyExact",
+      "dailyUploaded",
+      "dailyOverhead",
+      "lastReset",
+      "quotaLimitGB",
+      "calibration"
+    ],
     (res) => {
+      cachedDailyUploaded = res.dailyUploaded || {};
+      cachedDailyOverhead = res.dailyOverhead || {};
       cachedDailyUsage = res.dailyUsage || {};
       cachedDailyEstimated = res.dailyEstimated || {};
       cachedDailyExact = res.dailyExact || {};
@@ -271,6 +318,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
   if (changes.dailyExact) {
     cachedDailyExact = changes.dailyExact.newValue || {};
+    shouldRender = true;
+  }
+  if (changes.dailyUploaded) {
+    cachedDailyUploaded = changes.dailyUploaded.newValue || {};
+    shouldRender = true;
+  }
+  if (changes.dailyOverhead) {
+    cachedDailyOverhead = changes.dailyOverhead.newValue || {};
     shouldRender = true;
   }
   if (changes.quotaLimitGB) {
